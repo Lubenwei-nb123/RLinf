@@ -4635,3 +4635,30 @@ def test_megatron_actor_init_resolves_optional_clip_ratio_c(monkeypatch):
 
     with pytest.raises(ValueError, match="clip_ratio_c"):
         MegatronActor(_make_cfg(clip_ratio_c=1.0), placement=None)
+
+
+def test_patcher_skips_non_module_sys_modules_entries(monkeypatch):
+    import types
+    from typing import Optional
+
+    from rlinf.utils.patcher import Patcher
+
+    target_mod = types.ModuleType("_test_patcher_target")
+    target_mod.fn = lambda: "old"
+    replacement_mod = types.ModuleType("_test_patcher_replacement")
+    replacement_mod.fn = lambda: "new"
+
+    monkeypatch.setitem(sys.modules, "_test_patcher_target", target_mod)
+    monkeypatch.setitem(sys.modules, "_test_patcher_replacement", replacement_mod)
+    monkeypatch.setitem(sys.modules, "_test_patcher_bool", False)
+    monkeypatch.setitem(sys.modules, "_test_patcher_none", None)
+    monkeypatch.setitem(sys.modules, "_test_patcher_special", Optional)
+
+    Patcher.clear()
+    try:
+        Patcher.add_patch("_test_patcher_target.fn", "_test_patcher_replacement.fn")
+        Patcher.apply()
+    finally:
+        Patcher.clear()
+
+    assert target_mod.fn() == "new"
