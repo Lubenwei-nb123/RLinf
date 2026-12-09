@@ -26,6 +26,9 @@ from torch.profiler import (
 from torch.profiler.profiler import ProfilerAction
 
 from rlinf.scheduler import Worker
+from rlinf.utils.logging import get_logger
+
+logger = get_logger()
 
 
 class PyTorchProfilerFunc:
@@ -47,7 +50,7 @@ class PyTorchProfiler:
     def __init__(
         self,
         output_dir: str = "./profiler_output",
-        activities: list[str] = ["cpu", "cuda"],
+        activities: Optional[list[str]] = None,
         schedule_warmup: int = 1,
         schedule_active: int = 3,
         schedule_repeat: int = 2,
@@ -62,6 +65,8 @@ class PyTorchProfiler:
     ):
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        if activities is None:
+            activities = ["cpu", "cuda"]
 
         self.profiler_kwargs = {
             "activities": self._parse_activities(activities),
@@ -102,9 +107,12 @@ class PyTorchProfiler:
         for act_str in activity_strs:
             act_enum = activity_map.get(act_str.lower())
             if act_enum:
-                if act_enum == ProfilerActivity.CUDA and not torch.cuda.is_available():
-                    print(
-                        "Warning: 'cuda' activity requested but CUDA is not available."
+                if (
+                    act_enum == ProfilerActivity.CUDA
+                    and not Worker.torch_platform.is_available()
+                ):
+                    logger.warning(
+                        "'cuda' activity requested but accelerator is not available."
                     )
                 else:
                     valid_activities.add(act_enum)
@@ -112,11 +120,14 @@ class PyTorchProfiler:
                 raise ValueError(f"Unknown profiler activity '{act_str}'.")
         return list(valid_activities)
 
-    def _get_chrome_trace_filename(self, prefix: str) -> str:
+    def _get_chrome_trace_filename(
+        self, prefix: str, forward_only: bool = False
+    ) -> str:
         fname = prefix
         if torch.distributed.is_initialized():
             fname += f"_rank{torch.distributed.get_rank()}"
-        return f"{fname}_{self.fwd_bwd_step_counter}.json"
+        step = self.fwd_step_counter if forward_only else self.fwd_bwd_step_counter
+        return f"{fname}_{step}.json"
 
     def _create_trace_handler(
         self,
@@ -128,10 +139,9 @@ class PyTorchProfiler:
         if not (export_tb or export_chrome):
             return None
 
+        subdir = "fwd" if forward_only else "fwd_bwd"
         if export_tb:
-            tb_dir = str(
-                self.output_dir / "tensorboard" / ("fwd" if forward_only else "fwd_bwd")
-            )
+            tb_dir = str(self.output_dir / "tensorboard" / subdir)
             return tensorboard_trace_handler(dir_name=tb_dir)
 
         if export_chrome:
@@ -139,15 +149,12 @@ class PyTorchProfiler:
             def chrome_handler(p):
                 if Worker.torch_platform.is_available():
                     Worker.torch_platform.synchronize()
-                trace_path = self.output_dir / self._get_chrome_trace_filename(
-                    chrome_prefix
+                chrome_dir = self.output_dir / subdir
+                chrome_dir.mkdir(parents=True, exist_ok=True)
+                trace_path = chrome_dir / self._get_chrome_trace_filename(
+                    chrome_prefix, forward_only=forward_only
                 )
-                try:
-                    p.export_chrome_trace(
-                        str(trace_path) / ("fwd" if forward_only else "fwd_bwd")
-                    )
-                except Exception as e:
-                    print(f"Failed to export Chrome trace: {e}")
+                p.export_chrome_trace(str(trace_path))
 
             return chrome_handler
 

@@ -4635,3 +4635,37 @@ def test_megatron_actor_init_resolves_optional_clip_ratio_c(monkeypatch):
 
     with pytest.raises(ValueError, match="clip_ratio_c"):
         MegatronActor(_make_cfg(clip_ratio_c=1.0), placement=None)
+
+
+@pytest.mark.parametrize("forward_only", [True, False])
+def test_pytorch_profiler_exports_chrome_trace(tmp_path, forward_only):
+    import json
+
+    from rlinf.utils.profiler import PyTorchProfiler
+
+    profiler = PyTorchProfiler(
+        output_dir=str(tmp_path),
+        activities=["cpu"],
+        schedule_warmup=0,
+        schedule_active=1,
+        schedule_repeat=2,
+        profile_memory=False,
+        with_flops=False,
+        export_tensorboard=False,
+        export_chrome_trace=True,
+        chrome_filename_prefix="trace",
+    )
+    if not forward_only:
+        profiler.init_fwd_bwd_schedule(num_minibatches=1)
+
+    for step in range(2):
+        profiler.start(forward_only=forward_only)
+        _ = torch.ones(4) + step
+        profiler.stop(forward_only=forward_only)
+
+    subdir = "fwd" if forward_only else "fwd_bwd"
+    for step in range(2):
+        trace_file = tmp_path / subdir / f"trace_{step}.json"
+        assert trace_file.is_file(), f"Expected Chrome trace at {trace_file}"
+        payload = json.loads(trace_file.read_text())
+        assert "traceEvents" in payload
